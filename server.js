@@ -13,7 +13,7 @@ import fs from "fs";
 import ical from "ical-generator";
 import crypto from "crypto";
 
-async function addDinnerForTwoNote(template) {
+async function addGiftCardRedemptionNote(template) {
   try {
     const { PDFDocument, StandardFonts } = await import("pdf-lib");
     const pdf = await PDFDocument.load(template);
@@ -22,7 +22,7 @@ async function addDinnerForTwoNote(template) {
     if (Math.abs(page.getWidth() - 419.28) > 0.5 ||
         Math.abs(page.getHeight() - 297.84) > 0.5) return template;
     const font = await pdf.embedFont(StandardFonts.TimesRomanBold);
-    const note = "DINNER FOR TWO: BOOK BY PHONE ONLY";
+    const note = "REDEEM BY PHONE ONLY";
     const size = 7.5;
     page.drawText(note, {
       x: 118.5 - font.widthOfTextAtSize(note, size) / 2,
@@ -548,7 +548,7 @@ if (paymentKind === "gift_card") {
     "active"
   ]);
 
-  const pdfBytes = await addDinnerForTwoNote(loadGiftCardPDF());
+  const pdfBytes = await addGiftCardRedemptionNote(loadGiftCardPDF());
   const pdfBase64 = Buffer.from(pdfBytes).toString("base64");
 
   // --- Send email (NO HTML CARD OVERLAY, JUST INFO) ---
@@ -571,12 +571,12 @@ await sendEmail({
     cooking class, or culinary experience</strong> with Chef Chris.
   </p>
   <p>
-    <strong>Dinner for Two gift cards must be scheduled by phone.</strong>
+    <strong>Gift cards are redeemed by phone only.</strong>
     Call <a href="tel:+16314642862">(631) 464-2862</a> with your gift card code.
-    Online booking is unavailable for Dinner for Two.
+    Gift cards cannot be applied at online checkout.
   </p>
   <p>
-    For other experiences, contact us with your code:
+    Questions about your gift card?
     <br><br>
     📧 <strong>loomeatery@gmail.com</strong><br>
     📞 <strong>(631) 464-2862</strong><br>
