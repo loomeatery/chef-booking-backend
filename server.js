@@ -1786,7 +1786,9 @@ app.get("/__admin/list-bookings", requireAdmin, async (req, res) => {
 // -------- Gift Cards list + status (JSON for admin) --------
 app.get("/__admin/list-giftcards", requireAdmin, async (req, res) => {
   try {
-    const limit = Math.min(200, Number(req.query.limit) || 100);
+    res.setHeader("Cache-Control","no-store");
+    const limit = Math.min(200, Math.max(1, Math.trunc(Number(req.query.limit)) || 100));
+    const offset = Math.max(0, Math.trunc(Number(req.query.offset)) || 0);
     const r = await pool.query(
       `SELECT id, code,
               amount_cents,
@@ -1796,9 +1798,9 @@ app.get("/__admin/list-giftcards", requireAdmin, async (req, res) => {
               message, deliver_on,
               status, created_at
          FROM gift_cards
-        ORDER BY created_at DESC
-        LIMIT $1`,
-      [limit]
+        ORDER BY created_at DESC, id DESC
+        LIMIT $1 OFFSET $2`,
+      [limit, offset]
     );
     res.json(r.rows);
   } catch (e) {
@@ -1964,13 +1966,27 @@ app.get("/admin", (_req, res) => {
   .brand-subtitle{display:block;color:var(--mut);font-size:12px;margin-top:8px}
   .quicknav{display:flex;gap:4px;padding:4px;border:1px solid var(--line);background:#f5f5f7;border-radius:12px}
   .quicknav a{padding:8px 12px;border-radius:8px;color:#515154;text-decoration:none;font-size:12px;font-weight:550;white-space:nowrap}
-  .quicknav a:first-child{background:#fff;color:#1d1d1f;box-shadow:0 1px 4px #0000000d}
+  .quicknav a[aria-current="location"]{background:#fff;color:#1d1d1f;box-shadow:0 1px 4px #0000000d}
   .quicknav a:hover{background:white;color:var(--btn)}
   .wrap{max-width:1200px;margin:auto;padding:24px 28px 64px;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start}
   .toolbar{grid-column:1/-1;display:flex;align-items:center;flex-wrap:wrap;gap:8px;padding:0 0 4px}
   .toolbar>label{color:var(--mut);font-size:12px;margin-right:2px}
   .toolbar #admKey{margin-left:auto;max-width:220px}
   .card{min-width:0;background:#fff;border:1px solid var(--line);border-radius:20px;box-shadow:0 2px 8px #00000003;overflow:hidden;scroll-margin-top:20px}
+  #giftCards{grid-column:1/-1;grid-row:5;order:5}
+  .gift-tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+  .gift-tools input{flex:1 1 240px;min-width:0}
+  .gift-row{display:grid;grid-template-columns:1.4fr 1.1fr 1.1fr .85fr .7fr 134px;align-items:center;gap:16px;padding:18px 24px;border-top:1px solid var(--line)}
+  .gift-row>div{min-width:0;overflow-wrap:anywhere}
+  .gift-row small{display:block;color:var(--mut);font-size:12px;margin:3px 0}
+  .gift-row button{padding:8px 12px}
+  #giftResults{max-height:65vh;overflow:auto}
+  @media(max-width:1000px){
+    .gift-row{grid-template-columns:repeat(2,minmax(0,1fr));padding:16px 20px;gap:10px 16px}
+    .gift-row>div:first-child{grid-column:1/-1}
+    .gift-row button{grid-column:1/-1}
+  }
+  @media(max-width:420px){.quicknav{display:grid;grid-template-columns:1fr 1fr;text-align:center}}
   #bookingsCard{grid-column:1/-1;grid-row:2}
   #balanceCard{grid-column:1;grid-row:3}
   #eventsCard{display:none!important}
@@ -1986,7 +2002,7 @@ app.get("/admin", (_req, res) => {
   .field.wide{grid-column:span 2}
   .field input{width:100%;min-width:0}
   input,select,button{font:inherit}
-  select,input[type="text"],input[type="email"],input[type="number"],input[type="date"],input[type="time"],input[type="password"]{color:var(--ink);background:#fff;min-width:0;min-height:44px;padding:10px 12px;border:1px solid #d2d2d7;border-radius:10px;font-size:14px;outline:none}
+  select,input[type="search"],input[type="text"],input[type="email"],input[type="number"],input[type="date"],input[type="time"],input[type="password"]{color:var(--ink);background:#fff;min-width:0;min-height:44px;padding:10px 12px;border:1px solid #d2d2d7;border-radius:10px;font-size:14px;outline:none}
   input::placeholder{color:#89898f;opacity:1}
   input:focus,select:focus{border-color:var(--btn);box-shadow:0 0 0 3px #5d786226}
   button{min-height:44px;padding:10px 17px;border:1px solid transparent;border-radius:10px;background:var(--btn);color:white;font-size:13px;font-weight:550;cursor:pointer}
@@ -2111,7 +2127,7 @@ app.get("/admin", (_req, res) => {
       <a href="#bookingsCard">Bookings</a>
       <a href="#balanceCard">Payments</a>
       <a href="#blackoutCard">Blackouts</a>
-      <a href="/admin/gift-cards">Gift cards</a>
+      <a href="#giftCards">Gift cards</a>
     </nav>
   </div>
 </header>
@@ -2224,13 +2240,36 @@ app.get("/admin", (_req, res) => {
       </div>
       <div class="list" id="blackouts"></div>
     </div>
+    <details class="card" id="giftCards">
+      <summary class="head">
+        <span class="head-copy"><span class="section-kicker">All dates</span>Gift cards</span>
+        <span class="summary-action">Manage</span>
+      </summary>
+      <div class="pad gift-tools">
+        <input type="search" id="giftQuery" aria-label="Search gift cards" placeholder="Search by code, name or email" autocomplete="off"/>
+        <select id="giftFilter" aria-label="Gift card status">
+          <option value="">All statuses</option><option value="active">Active</option>
+          <option value="reserved">Reserved</option><option value="redeemed">Redeemed</option>
+        </select>
+        <button type="button" class="secondary" id="giftRefresh">Refresh cards</button>
+        <span class="small" role="status" id="giftCount"></span>
+      </div>
+      <div id="giftResults"></div>
+    </details>
 </div>
 
 <script>
 (function(){
   const BASE = "";
   const $ = (id) => document.getElementById(id);
-  const toast = (t, ok) => { const el=$("toast"); el.textContent=t||""; el.className= ok===true?"ok": ok===false?"bad":""; };
+  let toastTimer;
+  const toast = (t, ok) => {
+    clearTimeout(toastTimer);
+    const el=$("toast");
+    el.textContent=t||"";
+    el.className=ok===true?"ok":ok===false?"bad":"";
+    if(ok) toastTimer=setTimeout(()=>{el.textContent="";},3500);
+  };
 
   // UTC-safe date renderers (avoid TZ drift)
   function dUTC(iso){ if(!iso) return ""; const [y,m,d]=String(iso).slice(0,10).split("-"); const mm=["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]; return mm[Number(m)-1]+" "+Number(d)+", "+y; }
@@ -2292,8 +2331,8 @@ function bookingDateNY(b){
 
 // Key field
 $("admKey").value = sessionStorage.getItem("chef_admin_key") || "";
-$("saveKey").addEventListener("click", ()=>{ sessionStorage.setItem("chef_admin_key", $("admKey").value || ""); toast("Key saved for this tab ✓", true); });
-$("clearKey").addEventListener("click", ()=>{ sessionStorage.removeItem("chef_admin_key"); $("admKey").value=""; toast("Key cleared", true); });
+$("saveKey").addEventListener("click", ()=>{ sessionStorage.setItem("chef_admin_key", $("admKey").value || ""); toast("Key saved for this tab ✓", true); loadAll().then(()=>{ if(location.hash==="#giftCards" && giftPanel.open) giftPanel.scrollIntoView({block:"start"}); }); });
+$("clearKey").addEventListener("click", ()=>{ sessionStorage.removeItem("chef_admin_key"); $("admKey").value=""; location.reload(); });
 
 $("refresh").addEventListener("click", ()=> loadAll());
 
@@ -2823,8 +2862,117 @@ async function loadBookings(){
     }
   }
 
-  async function loadAll(){ await Promise.all([loadBookings(), loadBlackouts()]); await loadEventsAdmin(); }
-  loadAll();
+  const giftPanel = $("giftCards");
+  let giftData = [], giftRequest = 0;
+  function renderGifts(){
+    const search = $("giftQuery").value.trim().toLowerCase();
+    const status = $("giftFilter").value;
+    const matches = giftData.filter(c=>(!status || c.status===status) &&
+      [c.code,c.buyer_name,c.buyer_email,c.recipient_name,c.recipient_email].join(" ").toLowerCase().includes(search));
+    $("giftCount").textContent = matches.length+" of "+giftData.length;
+    const list = $("giftResults");
+    list.replaceChildren();
+    if (!matches.length) {
+      const empty=document.createElement("div");
+      empty.className="empty";
+      empty.textContent=giftData.length?"No matching gift cards.":"No gift cards found.";
+      list.append(empty);
+    }
+    for(const c of matches){
+      const row=document.createElement("div");
+      row.className="gift-row";
+      const cell=(label,value,note)=>{
+        const box=document.createElement("div"), title=document.createElement("small");
+        title.textContent=label;
+        box.append(title,document.createTextNode(value || "—"));
+        if(note){const detail=document.createElement("small"); detail.textContent=note; box.append(detail);}
+        row.append(box);
+      };
+      const available=c.status==="redeemed"?0:c.amount_cents;
+      cell("Gift card",c.code,"Issued "+new Date(c.created_at).toLocaleDateString("en-US",{timeZone:"America/New_York",month:"short",day:"numeric",year:"numeric"}));
+      cell("Buyer",c.buyer_name,c.buyer_email);
+      cell("Recipient",c.recipient_name,c.recipient_email);
+      cell("Balance",usd(available),"Original "+usd(c.original_amount_cents||c.amount_cents));
+      cell("Status",({active:"Active",reserved:"Reserved",redeemed:"Redeemed"})[c.status]||"Unavailable",c.deliver_on?"Delivery "+dUTC(c.deliver_on):"");
+      const btn=document.createElement("button");
+      btn.type="button"; btn.className="secondary";
+      btn.disabled=c.status!=="active" || !(available>0);
+      btn.textContent=c.status==="reserved"?"In checkout":c.status==="redeemed"?"Redeemed":"Mark redeemed";
+      btn.addEventListener("click",async()=>{
+        if(!confirm("Mark "+c.code+" as redeemed for its full remaining balance of "+usd(available)+"?")) return;
+        btn.disabled=true;
+        try{
+          const r=await fetch("/api/admin/giftcards/"+encodeURIComponent(c.id)+"/redeem",{method:"POST",headers:headers()});
+          toast(r.ok?"Gift card marked as redeemed ✓":"Card unavailable. Check its current status.",r.ok);
+        }catch{toast("Could not verify redemption. Check the card before retrying.",false);}
+        await loadGiftCards();
+      });
+      row.append(btn);list.append(row);
+    }
+  }
+  async function loadGiftCards(){
+    const version=++giftRequest;
+    giftData=[];
+    $("giftResults").replaceChildren();
+    $("giftCount").textContent="";
+    if(!giftPanel.open) return;
+    if(!headers()["x-admin-key"]){
+      $("giftCount").textContent="Save your admin key above to view cards.";
+      return;
+    }
+    $("giftCount").textContent="Loading…";
+    const cards=new Map();
+    try{
+      for(let offset=0;;offset+=200){
+        const response=await fetch("/__admin/list-giftcards?limit=200&offset="+offset,{headers:headers(),cache:"no-store"});
+        if(!response.ok) throw new Error(String(response.status));
+        const batch=await response.json();
+        if(version!==giftRequest) return;
+        if(!Array.isArray(batch)) throw new Error("Invalid response");
+        const oldSize=cards.size;
+        for(const c of batch) cards.set(c.id,c);
+        if(batch.length<200 || oldSize===cards.size) break;
+      }
+      giftData=Array.from(cards.values());
+      renderGifts();
+    }catch(e){
+      if(version===giftRequest) $("giftCount").textContent=e.message==="401"?"Check your admin key.":"Could not load gift cards. Try refreshing.";
+    }
+  }
+  $("giftRefresh").addEventListener("click",loadGiftCards);
+  $("giftQuery").addEventListener("input",()=>{if(giftData.length) renderGifts();});
+  $("giftFilter").addEventListener("change",()=>{if(giftData.length) renderGifts();});
+  giftPanel.addEventListener("toggle",()=>{
+    loadGiftCards();
+    if(!giftPanel.open && location.hash==="#giftCards"){
+      history.replaceState(null,"",location.pathname);
+      markSection("");
+    }
+  });
+  function markSection(hash){
+    document.querySelectorAll(".quicknav a").forEach(a=>{
+      if(a.hash===hash) a.setAttribute("aria-current","location");
+      else a.removeAttribute("aria-current");
+    });
+  }
+  function openSection(){
+    const hash=location.hash||"#bookingsCard";
+    markSection(hash);
+    if(hash==="#giftCards" || hash==="#balanceCard"){
+      const panel=$(hash.slice(1));
+      panel.open=true;
+      if(!headers()["x-admin-key"] && hash==="#giftCards"){
+        requestAnimationFrame(()=>$("admKey").focus());
+      }else{
+        requestAnimationFrame(()=>panel.scrollIntoView({block:"start"}));
+      }
+    }
+  }
+  window.addEventListener("hashchange",openSection);
+  document.querySelectorAll(".quicknav a").forEach(a=>a.addEventListener("click",()=>{if(a.hash===location.hash) openSection();}));
+  async function loadAll(includeGifts=true){ await Promise.all([loadBookings(), loadBlackouts(),includeGifts ? loadGiftCards() : null]); await loadEventsAdmin(); }
+  openSection();
+  loadAll(false);
 
   // Add blackout actions
   $("bdAdd").addEventListener("click", async ()=>{
@@ -2851,218 +2999,12 @@ async function loadBookings(){
 </body></html>`);
 });
 
-// ----------------- Gift Card Admin UI (separate page) -----------------
+// Preserve existing gift card bookmarks and the tab's admin session.
 app.get("/admin/gift-cards", (_req, res) => {
-  res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.end(`<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>Gift Cards – Chef Christopher LaMagna</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap" rel="stylesheet">
-<style>
-  :root{
-    --ink:#111827;--mut:#6b7280;--bg:#f3f4f6;
-    --panel:#ffffff;--line:#e5e7eb;
-    --ok:#166534;--bad:#b91c1c;--pill:#e5f5eb;
-  }
-  *{box-sizing:border-box}
-  body{font-family:Inter,system-ui;background:var(--bg);color:var(--ink);margin:0}
-  header{background:#111827;color:#fff;padding:14px 18px;font-weight:800}
-  .wrap{max-width:1100px;margin:0 auto;padding:16px}
-  .toolbar{display:flex;gap:8px;align-items:center;margin-bottom:14px}
-  .toolbar h1{font-size:18px;margin:0;margin-right:auto}
-  input[type="password"]{border:1px solid var(--line);border-radius:10px;padding:6px 10px;font-size:13px;min-width:220px}
-  button{border-radius:10px;border:none;padding:6px 10px;font-size:13px;font-weight:600;cursor:pointer}
-  button.secondary{background:#eef2ff;color:#111827;border:1px solid var(--line)}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px}
-  table{width:100%;border-collapse:collapse;font-size:13px}
-  thead{background:#f9fafb}
-  th,td{padding:8px 6px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}
-  th{font-size:12px;text-transform:uppercase;letter-spacing:.03em;color:var(--mut)}
-  .pill{display:inline-block;padding:3px 8px;border-radius:999px;font-size:11px;border:1px solid #d1fae5;background:var(--pill);color:var(--ok)}
-  .pill.bad{background:#fee2e2;border-color:#fecaca;color:var(--bad)}
-  .small{font-size:12px;color:var(--mut)}
-  .nowrap{white-space:nowrap}
-  .btn-sm{padding:4px 8px;font-size:11px;border-radius:999px;background:#111827;color:#fff}
-  .btn-sm[disabled]{opacity:.5;cursor:default}
-  #toast{font-size:13px;margin-left:10px}
-  .ok{color:var(--ok)} .bad{color:var(--bad)}
-</style>
-</head>
-<body>
-<header>Gift Cards • Chef Christopher LaMagna</header>
-<div class="wrap">
-  <div class="toolbar">
-    <h1>Gift Card Dashboard</h1>
-    <input id="admKey" type="password" placeholder="Admin key (x-admin-key)"/>
-    <button id="saveKey" class="secondary" type="button">Save</button>
-    <button id="clearKey" class="secondary" type="button">Clear</button>
-    <span id="toast"></span>
-  </div>
-
-  <div class="card">
-    <table>
-      <thead>
-        <tr>
-          <th>Code</th>
-          <th>Buyer</th>
-          <th>Recipient</th>
-          <th>Amount</th>
-          <th>Status</th>
-          <th>Created</th>
-          <th>Action</th>
-        </tr>
-      </thead>
-      <tbody id="gc-body">
-        <tr><td colspan="7" class="small">Loading…</td></tr>
-      </tbody>
-    </table>
-  </div>
-</div>
-
-<script>
-(function(){
-  const ADMIN_KEY_STORAGE = "chef_admin_key";
-  const $ = (id)=>document.getElementById(id);
-  const toast = (msg, ok)=>{
-    const el=$("toast");
-    el.textContent = msg||"";
-    el.className = ok===true?"ok":ok===false?"bad":"";
-  };
-  const usd = (c)=>{ const n=Number(c||0)/100; return n.toLocaleString("en-US",{style:"currency",currency:"USD"}); };
-  const esc = (value)=>String(value == null ? "" : value).replace(/[&<>'"]/g, (char)=>({
-    "&":"&amp;", "<":"&lt;", ">":"&gt;", "'":"&#39;", '"':"&quot;"
-  })[char]);
-  function isoDateOnly(iso){
-  return String(iso || "").slice(0,10);
-}
-
-function timeValueNY(iso){
-  if(!iso) return "";
-
-  const parts = String(iso).split("T");
-  if(!parts[1]) return "";
-
-  return parts[1].slice(0,5);
-}
-
-  const d = (iso)=>{ if(!iso)return""; const dt=new Date(iso); return dt.toLocaleDateString("en-US",{year:"numeric",month:"short",day:"numeric"}); };
-
-  function headers(){
-    const h={"Content-Type":"application/json"};
-    const k=sessionStorage.getItem(ADMIN_KEY_STORAGE);
-    if(k) h["x-admin-key"]=k;
-    return h;
-  }
-
-  $("admKey").value = sessionStorage.getItem(ADMIN_KEY_STORAGE) || "";
-  $("saveKey").addEventListener("click", ()=>{
-    sessionStorage.setItem(ADMIN_KEY_STORAGE, $("admKey").value || "");
-    toast("Key saved for this tab ✓", true);
-    loadGiftCards();
-  });
-  $("clearKey").addEventListener("click", ()=>{
-    sessionStorage.removeItem(ADMIN_KEY_STORAGE);
-    $("admKey").value = "";
-    toast("Key cleared", true);
-    loadGiftCards();
-  });
-
-  async function loadGiftCards(){
-    const body = $("gc-body");
-    body.innerHTML = '<tr><td colspan="7" class="small">Loading…</td></tr>';
-    try{
-      const resp = await fetch("/__admin/list-giftcards?limit=200",{headers:headers()});
-      if(resp.status===401){
-        body.innerHTML = '<tr><td colspan="7" class="small" style="color:#b91c1c;">Unauthorized — enter your admin key and click Save.</td></tr>';
-        toast("Unauthorized — check your key", false);
-        return;
-      }
-      const data = await resp.json();
-      if(!Array.isArray(data) || data.length===0){
-        body.innerHTML = '<tr><td colspan="7" class="small">No gift cards found.</td></tr>';
-        toast("");
-        return;
-      }
-      body.innerHTML = "";
-      data.forEach(card=>{
-        const tr = document.createElement("tr");
-
-        const status = (card.status || "active").toLowerCase();
-        const pillClass = status === "active" ? "pill" : "pill bad";
-        const statusLabel = status === "active" ? "Active" : status.charAt(0).toUpperCase()+status.slice(1);
-
-        tr.innerHTML = [
-          '<td class="nowrap"><strong>'+esc(card.code || "—")+'</strong></td>',
-          '<td><div>'+esc(card.buyer_name || "—")+'</div><div class="small">'+esc(card.buyer_email || "")+'</div></td>',
-          '<td><div>'+esc(card.recipient_name || "—")+'</div><div class="small">'+esc(card.recipient_email || "")+'</div></td>',
-          '<td><div>'+usd(card.original_amount_cents || card.amount_cents || 0)+'</div>'
-            + (card.original_amount_cents && card.original_amount_cents !== card.amount_cents
-               ? '<div class="small">Remaining: '+usd(card.amount_cents)+'</div>' : '') +
-            (card.deliver_on ? '<div class="small">Deliver: '+esc(card.deliver_on)+'</div>' : '') +
-          '</td>',
-          '<td><span class="'+pillClass+'">'+esc(statusLabel)+'</span></td>',
-          '<td class="small nowrap">'+d(card.created_at)+'</td>',
-          '<td></td>'
-        ].join("");
-
-        const actionTd = tr.lastChild;
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn-sm";
-        btn.textContent = status === "active" ? "Mark Redeemed" : statusLabel;
-        if(status !== "active"){
-          btn.disabled = true;
-        } else {
-          btn.addEventListener("click", ()=>redeem(card.id, btn));
-        }
-        actionTd.appendChild(btn);
-
-        body.appendChild(tr);
-      });
-      toast("");
-    }catch(e){
-      console.error(e);
-      body.innerHTML = '<tr><td colspan="7" class="small" style="color:#b91c1c;">Error loading gift cards.</td></tr>';
-      toast("Error loading gift cards", false);
-    }
-  }
-
-  async function redeem(id, btn){
-    if(!confirm("Mark this gift card as redeemed?")) return;
-    try{
-      btn.disabled = true;
-      const resp = await fetch("/api/admin/giftcards/"+id+"/redeem",{
-        method:"POST",
-        headers:headers()
-      });
-      if(resp.status===401){
-        toast("Unauthorized — check your key", false);
-        btn.disabled = false;
-        return;
-      }
-      if(!resp.ok){
-        toast("Failed to update card", false);
-        btn.disabled = false;
-        return;
-      }
-      toast("Gift card marked as redeemed ✓", true);
-      loadGiftCards();
-    }catch(e){
-      console.error(e);
-      toast("Error updating card", false);
-      btn.disabled = false;
-    }
-  }
-
-  loadGiftCards();
-})();
-</script>
-</body></html>`);
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Robots-Tag", "noindex, nofollow, noarchive");
+  res.redirect(302, "/admin#giftCards");
 });
-
 
 // ----------------- Success page -----------------
 app.get("/booking-success", async (req, res) => {
