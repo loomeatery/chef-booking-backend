@@ -2,6 +2,7 @@
 // Flow: Create PENDING booking -> Stripe Checkout -> webhook CONFIRMS & emails
 // Service area: Manhattan, Brooklyn, Queens, Nassau, Suffolk
 
+import { creditSchema, installCreditRoutes, CreditError, startCredit, settleCredit, releaseCredit, sweepCredit } from "./booking-credit.js";
 import express from "express";
 import cors from "cors";
 import dotenv from "dotenv";
@@ -145,6 +146,8 @@ async function initSchema() {
       WHERE balance_stripe_session_id IS NOT NULL;
   `);
 
+  await pool.query(creditSchema);
+  setInterval(() => sweepCredit(pool,stripe).catch(() => console.warn('Credit sweep deferred')), 120000).unref();
   console.log("✅ Database schema ready");
 }
 if (process.env.NODE_ENV !== "test") {
@@ -495,6 +498,10 @@ app.post("/api/stripe/webhook", express.raw({ type: "application/json" }), async
       return res.status(400).send(`Webhook Error: ${err.message}`);
     }
 
+    if (event.type === "checkout.session.expired" && event.data.object.metadata?.gift_credit_cents) {
+      await releaseCredit(pool,event.data.object);
+      return res.json({received:true});
+    }
     if (event.type === "checkout.session.completed") {
       const session = event.data.object;
       const md = session.metadata || {};
@@ -673,7 +680,11 @@ await sendEmail({
         return res.json({ received: true });
       }
 
-      if (bookingId) {
+      let creditSummary;
+      if (paymentKind === 'deposit' && md.gift_credit_cents) {
+        creditSummary = await settleCredit(pool,session);
+        if (!creditSummary) return res.json({received:true});
+      } else if (bookingId) {
         // ✅ Backfill and confirm (keeps your calendar flow intact)
         await pool.query(
           `UPDATE bookings
@@ -814,7 +825,7 @@ await sendEmail({
                   <td class="event-detail" width="22%" align="center" style="padding:0 8px;border-left:1px solid #b5bbb0;font-family:Arial,sans-serif;font-size:12px;line-height:19px;letter-spacing:1.1px;color:#202020">${eventTimeLabel}</td>
                   <td class="event-detail" width="44%" align="center" style="padding:0 8px;border-left:1px solid #b5bbb0;font-family:Arial,sans-serif;font-size:12px;line-height:19px;letter-spacing:1.1px;color:#202020">${packageLabelUpper} · ${guestLabel}</td>
                 </tr></table>
-                <p style="margin:18px 0 0;text-align:center;font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:24px;font-style:italic;color:#30332e">Deposit received · ${depositText}</p>
+                <p style="margin:18px 0 0;text-align:center;font-family:Georgia,'Times New Roman',serif;font-size:16px;line-height:24px;font-style:italic;color:#30332e">${creditSummary || ('Deposit received · '+depositText)}</p>
               </td></tr>
               <tr><td align="center" style="padding:38px 0 10px;font-family:Arial,sans-serif;font-size:11px;line-height:16px;letter-spacing:3px;color:#68705f">THE NEXT STEP</td></tr>
               <tr><td align="center" style="padding:0 0 17px;font-family:Georgia,'Times New Roman',serif;font-size:29px;line-height:37px;color:#191919">Shape the evening with a brief consultation.</td></tr>
@@ -929,6 +940,8 @@ const checkoutLimiter = createRateLimiter({
   max: 12,
   message: "Too many checkout attempts. Please try again later."
 });
+
+installCreditRoutes(app,pool,stripe,validateCodeLimiter);
 
 // ----------------- Health -----------------
 app.get("/healthz", (_req, res) => res.status(200).send("ok"));
@@ -1085,7 +1098,8 @@ app.post("/api/quote", quoteLimiter, (req, res) => {
 });
 
 // ----------------- Book (Stripe Checkout, saves PENDING) -----------------
-app.post("/api/book", checkoutLimiter, async (req, res) => {
+app.post(["/api/book", "/api/book-with-credit"], checkoutLimiter, async (req, res) => {
+  if (req.path.startsWith("/api/book-with-credit") && !req.body?.giftCode) return res.status(400).json({error:"Please apply a gift card."});
   try {
     if (!STRIPE_SECRET) return res.status(400).json({ error: "Server misconfigured: STRIPE_SECRET is missing." });
     if (!process.env.SITE_URL) return res.status(400).json({ error: "Server misconfigured: SITE_URL is missing." });
@@ -1234,8 +1248,8 @@ app.post("/api/book", checkoutLimiter, async (req, res) => {
     );
     const bookingId = pending.rows[0].id;
 
-    // 4) Create Stripe Checkout Session (deposit only)
-    const session = await stripe.checkout.sessions.create({
+    // Ordinary bookings retain the original Checkout parameters.
+    const options = {
       mode: "payment",
       customer_email: email,
       billing_address_collection: "required",
@@ -1298,7 +1312,19 @@ app.post("/api/book", checkoutLimiter, async (req, res) => {
       custom_text: {
         submit: { message: "Remaining balance (pre-tax) is due after today's deposit." }
       }
-    });
+    };
+    let session;
+    if (b.giftCode) {
+      try {
+        session = await startCredit(pool,stripe,options,b,bookingId,subtotalCents,depositCents);
+      } catch (err) {
+        await pool.query("UPDATE bookings SET status='canceled' WHERE id=$1 AND status='pending' AND NOT EXISTS (SELECT 1 FROM booking_gift_credit WHERE booking_id=$1)",[bookingId]);
+        if (!(err instanceof CreditError)) console.error('Unable to reserve gift credit',err.type || err.name);
+        return res.status(409).json({error:err instanceof CreditError ? err.message : 'Gift card checkout unavailable. Please try again or contact us.'});
+      }
+    } else {
+      session = await stripe.checkout.sessions.create(options);
+    }
 
     return res.json({ url: session.url, checkoutUrl: session.url });
   } catch (err) {
@@ -1700,7 +1726,9 @@ app.put("/api/admin/bookings/:id/staff", requireAdmin, async (req, res) => {
 
 app.delete("/api/admin/bookings/:id", requireAdmin, async (req, res) => {
   try {
-    await pool.query(`DELETE FROM bookings WHERE id=$1`, [req.params.id]);
+    const removed = await pool.query(`DELETE FROM bookings WHERE id=$1 AND NOT EXISTS
+      (SELECT 1 FROM booking_gift_credit WHERE booking_id=$1 AND state='held')`, [req.params.id]);
+    if (!removed.rowCount) return res.status(409).json({error:'Booking missing or checkout still active.'});
     res.json({ ok: true });
   } catch (e) {
     console.error(e);
@@ -1741,6 +1769,7 @@ app.get("/__admin/list-bookings", requireAdmin, async (req, res) => {
               phone, address_line1, city, state, zip, diet_notes,
               staff, bartender, tablescape,
               subtotal_cents, deposit_cents, balance_cents,
+              (SELECT credit FROM booking_gift_credit WHERE booking_id=bookings.id AND state='spent') AS gift_credit_cents,
               balance_paid_cents, balance_paid_at, balance_stripe_session_id
          FROM bookings
         WHERE tstzrange(start_at,end_at,'[)') && tstzrange($1,$2,'[)')
@@ -1787,7 +1816,7 @@ app.post("/api/admin/giftcards/:id/redeem", requireAdmin, async (req, res) => {
     const r = await pool.query(
       `UPDATE gift_cards
           SET status = 'redeemed'
-        WHERE id = $1
+        WHERE id = $1 AND status='active'
         RETURNING id, code, status`,
       [id]
     );
@@ -2448,7 +2477,9 @@ async function loadBookings(){
       const col2=document.createElement("div"); col2.innerHTML = '<div style="font-weight:700">'+esc(b.customer_name||"—")+'</div><div class="small">'+esc(b.customer_email||"—")+'</div>';
       const col3=document.createElement("div"); col3.textContent = b.package_title || "—";
       const col4=document.createElement("div"); col4.textContent = (b.guests!=null?b.guests:"—");
-      const col5=document.createElement("div"); col5.textContent = usd(b.deposit_cents);
+      const col5=document.createElement("div"); col5.textContent = b.gift_credit_cents
+        ? 'Gift '+usd(b.gift_credit_cents)+' · Stripe '+usd(Math.max(0,b.deposit_cents-b.gift_credit_cents))+' · Left before tax/extras '+usd(b.balance_cents)
+        : usd(b.deposit_cents);
       const col6=document.createElement("div"); col6.innerHTML = '<span class="pill '+(b.status==="confirmed"?'':'gray')+'">'+esc(b.status||"—")+'</span>';
       [
         [col1,"Date"],
@@ -2981,7 +3012,7 @@ function timeValueNY(iso){
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className = "btn-sm";
-        btn.textContent = status === "active" ? "Mark Redeemed" : "Redeemed";
+        btn.textContent = status === "active" ? "Mark Redeemed" : statusLabel;
         if(status !== "active"){
           btn.disabled = true;
         } else {
