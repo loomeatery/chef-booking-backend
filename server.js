@@ -13,6 +13,28 @@ import fs from "fs";
 import ical from "ical-generator";
 import crypto from "crypto";
 
+async function addDinnerForTwoNote(template) {
+  try {
+    const { PDFDocument, StandardFonts } = await import("pdf-lib");
+    const pdf = await PDFDocument.load(template);
+    const page = pdf.getPage(0);
+    // The current landscape card has a blank margin below its contact details.
+    if (Math.abs(page.getWidth() - 419.28) > 0.5 ||
+        Math.abs(page.getHeight() - 297.84) > 0.5) return template;
+    const font = await pdf.embedFont(StandardFonts.TimesRomanBold);
+    const note = "DINNER FOR TWO: BOOK BY PHONE ONLY";
+    const size = 7.5;
+    page.drawText(note, {
+      x: 118.5 - font.widthOfTextAtSize(note, size) / 2,
+      y: 8, font, size
+    });
+    return await pdf.save();
+  } catch (error) {
+    console.warn("Using original gift card PDF", error.message);
+    return template;
+  }
+}
+
 function loadGiftCardPDF() {
   const pdfPath = path.join(process.cwd(), "pdf/giftcard-template.pdf");
   return fs.readFileSync(pdfPath); // returns raw bytes
@@ -526,8 +548,7 @@ if (paymentKind === "gift_card") {
     "active"
   ]);
 
-  // --- Load the BLANK PDF template ---
-  const pdfBytes = loadGiftCardPDF();
+  const pdfBytes = await addDinnerForTwoNote(loadGiftCardPDF());
   const pdfBase64 = Buffer.from(pdfBytes).toString("base64");
 
   // --- Send email (NO HTML CARD OVERLAY, JUST INFO) ---
@@ -550,7 +571,12 @@ await sendEmail({
     cooking class, or culinary experience</strong> with Chef Chris.
   </p>
   <p>
-    To redeem, simply contact us with your code:
+    <strong>Dinner for Two gift cards must be scheduled by phone.</strong>
+    Call <a href="tel:+16314642862">(631) 464-2862</a> with your gift card code.
+    Online booking is unavailable for Dinner for Two.
+  </p>
+  <p>
+    For other experiences, contact us with your code:
     <br><br>
     📧 <strong>loomeatery@gmail.com</strong><br>
     📞 <strong>(631) 464-2862</strong><br>
